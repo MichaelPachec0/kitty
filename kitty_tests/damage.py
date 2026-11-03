@@ -39,3 +39,12 @@ class TestDamage(BaseTest):
 
     def test_damage_rows_blank(self):
         self.assertEqual(test_damage_rows([None, b'x'], [None, None]), [1])
+
+    def test_damage_tracking_option(self):
+        from kitty.options.parse import create_result_dict, parse_conf_item
+        for value in ('yes', 'no', 'log'):
+            ans = create_result_dict()
+            self.assertTrue(parse_conf_item('damage_tracking', value, ans))
+            self.assertEqual(ans['damage_tracking'], value)
+        from kitty.options.types import defaults
+        self.assertEqual(defaults.damage_tracking, 'yes')
