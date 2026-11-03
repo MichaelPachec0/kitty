@@ -124,7 +124,7 @@ damage_mode(void) {
         }
     }
     if (env_mode >= 0) return (DamageMode)env_mode;
-    return DAMAGE_MODE_YES; // Task 6 replaces this line with OPT(damage_tracking)
+    return OPT(damage_tracking);
 }
 
 void
