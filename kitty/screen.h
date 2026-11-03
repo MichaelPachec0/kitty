@@ -11,6 +11,7 @@
 #include "monotonic.h"
 #include "line-buf.h"
 #include "history.h"
+#include "damage.h"
 
 typedef enum ScrollTypes { SCROLL_LINE = -999999, SCROLL_PAGE, SCROLL_FULL } ScrollType;
 
@@ -134,6 +135,26 @@ typedef struct {
         CursorRenderInfo cursor;
     } last_rendered;
     bool is_dirty, scroll_changed, reload_all_gpu_data, sgr_blink_was_used;
+    // Partial damage reporting (damage.h). Row hashes of what was uploaded to
+    // the GPU; *_presented values are what the last presented frame showed.
+    DamageRows damage_rows;
+    // Row hashes of the selection buffer (selections, URL underlines, extra
+    // cursors), indexed by render row like damage_rows. The scratch buffer is
+    // where the selection bytes are built before they are copied into the
+    // write-only mapped GL buffer.
+    DamageRows damage_sel_rows;
+    uint8_t *damage_sel_scratch;
+    size_t damage_sel_scratch_capacity;
+    bool damage_full;
+    uint64_t damage_uniform_sig, damage_uniform_sig_presented;
+    CursorRenderInfo damage_cursor_presented;
+    bool damage_cursor_presented_valid;
+    // Set on unpause: the live frame may colour the cursor from a different row than the paused one.
+    bool damage_cursor_dirty;
+    // framebuffer px rect {x, y, w, h} covering the cursor in the last
+    // presented frame (set in child-monitor.c)
+    int damage_cursor_rect_presented[4];
+    bool damage_overlay_now, damage_overlay_presented;
     Cursor *cursor;
     Savepoint main_savepoint, alt_savepoint;
     PyObject *callbacks, *test_child;

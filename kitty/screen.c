@@ -783,6 +783,9 @@ dealloc(Screen *self) {
     Py_CLEAR(self->alt_linebuf);
     Py_CLEAR(self->historybuf);
     Py_CLEAR(self->color_profile);
+    damage_rows_free(&self->damage_rows);
+    damage_rows_free(&self->damage_sel_rows);
+    free(self->damage_sel_scratch);
     Py_CLEAR(self->marker);
     PyMem_Free(self->overlay_line.cpu_cells);
     PyMem_Free(self->overlay_line.gpu_cells);
@@ -3789,6 +3792,7 @@ screen_pause_rendering(Screen *self, bool pause, int for_in_ms) {
         self->selections.last_rendered_count = SIZE_MAX;
         self->url_ranges.last_rendered_count = SIZE_MAX;
         self->extra_cursors.dirty = true;
+        self->damage_cursor_dirty = true;
         // free grman data
         grman_pause_rendering(NULL, self->paused_rendering.grman);
         // free extra cursors
@@ -4074,6 +4078,7 @@ screen_update_cell_data(Screen *self, void *address, FONTS_DATA_HANDLE fonts_dat
     if (self->paused_rendering.expires_at) {
         if (!self->paused_rendering.cell_data_updated) {
             LineBuf *linebuf = self->paused_rendering.linebuf;
+            if (self->damage_rows.count != self->lines) damage_rows_resize(&self->damage_rows, self->lines);
             for (index_type y = 0; y < self->lines; y++) {
                 linebuf_init_line(linebuf, y);
                 if (linebuf->line->attrs.has_dirty_text) {
@@ -4083,6 +4088,7 @@ screen_update_cell_data(Screen *self, void *address, FONTS_DATA_HANDLE fonts_dat
                     linebuf_mark_line_clean(linebuf, y);
                 }
                 update_line_data(linebuf->line, y, address);
+                damage_rows_set(&self->damage_rows, y, linebuf->line->gpu_cells, linebuf->line->xnum * sizeof(GPUCell));
             }
         }
         return;
@@ -4096,6 +4102,8 @@ screen_update_cell_data(Screen *self, void *address, FONTS_DATA_HANDLE fonts_dat
     self->scroll_changed = false;
     const unsigned int render_lines = render_lines_for_screen(self);
     const int render_row_offset = pixel_scroll_enabled(self);
+    if (self->damage_rows.count != render_lines) damage_rows_resize(&self->damage_rows, render_lines);
+    if (force_history_render) self->damage_full = true; // history rows are re-rendered wholesale
     Line line = {.text_cache = self->text_cache};
     for (unsigned int render_row = 0; render_row < render_lines; render_row++) {
         const int virtual_y = (int)render_row - render_row_offset;
@@ -4104,6 +4112,7 @@ screen_update_cell_data(Screen *self, void *address, FONTS_DATA_HANDLE fonts_dat
         Line *linep = render_line_for_virtual_y(self, virtual_y, &line, &lnum, &is_history);
         if (linep == NULL) {
             update_line_data_blank(self->columns, render_row, address);
+            damage_rows_set_blank(&self->damage_rows, render_row);
             continue;
         }
         if (is_history) {
@@ -4125,8 +4134,10 @@ screen_update_cell_data(Screen *self, void *address, FONTS_DATA_HANDLE fonts_dat
             }
         }
         update_line_data(linep, render_row, address);
+        damage_rows_set(&self->damage_rows, render_row, linep->gpu_cells, linep->xnum * sizeof(GPUCell));
     }
     if (is_overlay_active && self->overlay_line.ynum + self->scrolled_by < self->lines) {
+        self->damage_full = true;
         if (self->overlay_line.is_dirty) {
             linebuf_init_line(self->linebuf, self->overlay_line.ynum);
             render_overlay_line(self, self->linebuf->line, fonts_data);
