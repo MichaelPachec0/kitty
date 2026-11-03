@@ -11,6 +11,8 @@
 #include "threading.h"
 #include "screen.h"
 #include "monotonic.h"
+#include "damage.h"
+#include "lineops.h"
 #include <termios.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -931,7 +933,10 @@ prepare_to_render_os_window(
     *all_windows_have_same_bg = true;
     *num_visible_windows = 0;
     color_type first_window_bg = 0;
-    os_window->needs_layers = os_window->needs_layers || (OPT(cursor_trail) && tab->cursor_trail.needs_render);
+    // Always, not only while the trail animates: the layered and direct paths
+    // round text edges differently, so toggling between them on every trail
+    // would need full damage at both ends of each animation.
+    os_window->needs_layers = os_window->needs_layers || OPT(cursor_trail);
     for (unsigned int i = 0; i < tab->num_windows; i++) {
         Window *w = tab->windows + i;
 #define WD w->render_data
@@ -1096,6 +1101,178 @@ thumbnail_callback(OSWindow *os_window) {
 #undef tc
 }
 
+// Damage collection {{{
+// Builds the list of framebuffer rects (top-left origin) that may differ from
+// the previously presented frame. Anything uncertain damages the whole kitty
+// window or the whole OS window; never under-report.
+
+static void
+damage_add_clipped(DamageList *dl, int x, int y, int w, int h, int cx0, int cy0, int cx1, int cy1) {
+    int x1 = x + w, y1 = y + h;
+    if (x < cx0) x = cx0;
+    if (y < cy0) y = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+    if (x1 > x && y1 > y) damage_list_add(dl, x, y, x1 - x, y1 - y);
+}
+
+static bool
+damage_cursor_info_changed(const CursorRenderInfo *a, const CursorRenderInfo *b) {
+    // text_blink_opacity is left out: it only affects pixels when SGR blink
+    // is used, and then it is part of the uniform sig.
+    return a->is_focused != b->is_focused || a->render_even_when_unfocused != b->render_even_when_unfocused ||
+           a->is_visible != b->is_visible || a->shape != b->shape || a->x != b->x || a->y != b->y ||
+           a->multicursor_count != b->multicursor_count || a->cursor_opacity != b->cursor_opacity;
+}
+
+static void
+damage_cursor_rect(Screen *s, const WindowRenderData *rd, int out[4]) {
+    // Mirrors the cursor placement in cell_update_uniform_block() (shaders.c):
+    // the render row of the cursor is y + P, drawn at y*ch + pixel scroll
+    // offset. A multicell cell under the cursor grows the cursor to its full
+    // width and scale. Widened by one cell on each side for beam and hollow
+    // cursors that draw on the cell edge.
+    const CursorRenderInfo *c = &s->cursor_render_info;
+    const int cw = (int)s->cell_size.width, ch = (int)s->cell_size.height;
+    // While paused the offset captured at pause time is drawn.
+    const int off = pixel_scroll_enabled(s) ? (int)rendered_pixel_scroll_offset_y(s) : 0;
+    unsigned ew = 1, eh = 1;
+    if (c->x < s->columns && c->y < s->lines) {
+        LineBuf *lb = s->paused_rendering.expires_at ? s->paused_rendering.linebuf : s->linebuf;
+        linebuf_init_line(lb, c->y);
+        const CPUCell *cell = lb->line->cpu_cells + c->x;
+        if (cell->is_multicell && cell->x == 0 && cell->y == 0) {
+            ew = MAX(1u, (unsigned)mcd_x_limit(cell));
+            eh = MAX(1u, (unsigned)cell->scale);
+        }
+    }
+    out[0] = (int)rd->geometry.left + ((int)c->x - 1) * cw;
+    out[1] = (int)rd->geometry.top + (int)c->y * ch + off;
+    out[2] = ((int)ew + 2) * cw;
+    out[3] = (int)eh * ch;
+}
+
+static void
+damage_add_screen(DamageList *dl, WindowRenderData *rd, const Window *w, const Window *title_bar_of) {
+    // w is the kitty window owning rd when rd is its main render data (UI
+    // overlays and compensatory padding strips), else NULL. title_bar_of is
+    // the kitty window whose title bar rd is, else NULL: its left and right
+    // compensatory padding strips are drawn alongside the title bar.
+    Screen *s = rd->screen;
+    const WindowGeometry *g = &rd->geometry;
+    const int left = (int)g->left, top = (int)g->top, right = (int)g->right, bottom = (int)g->bottom;
+    unsigned sl = 0, st = 0, sr = 0, sb = 0;
+    if (OPT(padding_fill_strategy) == PADDING_FILL_NEIGHBORING_CELL) {
+        if (w) {
+            sl = w->size_mismatch_padding.left; st = w->size_mismatch_padding.top;
+            sr = w->size_mismatch_padding.right; sb = w->size_mismatch_padding.bottom;
+        } else if (title_bar_of) {
+            sl = title_bar_of->size_mismatch_padding.left; sr = title_bar_of->size_mismatch_padding.right;
+        }
+    }
+    // The whole kitty window: the cell area plus its padding, margin and border
+    // spaces, where the scrollbar, progress bar and padding strips are drawn.
+    // The strips are the innermost slice of the spaces of a window; a title
+    // bar has no spaces, so its strips are added explicitly.
+    const int ox0 = MIN(left - (int)g->spaces.left, left - (int)sl), oy0 = MIN(top - (int)g->spaces.top, top - (int)st);
+    const int ox1 = MAX(right + (int)g->spaces.right, right + (int)sr), oy1 = MAX(bottom + (int)g->spaces.bottom, bottom + (int)sb);
+#define WHOLE_WINDOW { damage_list_add(dl, ox0, oy0, ox1 - ox0, oy1 - oy0); return; }
+    int cursor_rect[4];
+    damage_cursor_rect(s, rd, cursor_rect);
+    const int cw = (int)s->cell_size.width, ch = (int)s->cell_size.height;
+    if (cw <= 0 || ch <= 0) WHOLE_WINDOW;
+    if (s->damage_full || s->damage_overlay_now || s->damage_overlay_presented || s->damage_uniform_sig != s->damage_uniform_sig_presented)
+        WHOLE_WINDOW;
+    const CursorRenderInfo *now = &s->cursor_render_info, *was = &s->damage_cursor_presented;
+    const bool was_valid = s->damage_cursor_presented_valid;
+    if (now->multicursor_count || (was_valid && was->multicursor_count)) WHOLE_WINDOW;
+    const bool cursor_changed = !was_valid || s->damage_cursor_dirty || damage_cursor_info_changed(now, was) ||
+                                memcmp(cursor_rect, s->damage_cursor_rect_presented, sizeof(cursor_rect)) != 0;
+    const bool padding_strips = (sl | st | sr | sb) != 0;
+    // Render row r is drawn at top + (r + row_offset) * ch where row_offset is
+    // -1 + off/ch with pixel scroll and 0 without (row_offset_for_screen() in
+    // shaders.c). Rows straddle the cell grid then, so clip to the cell area.
+    // Both P and off come from the pause snapshot while rendering is paused,
+    // as in the shader and the paused cell upload.
+    const int P = pixel_scroll_enabled(s) ? 1 : 0;
+    const int off = P ? (int)rendered_pixel_scroll_offset_y(s) : 0;
+    bool any_row = false;
+    for (unsigned r = 0; r < s->damage_rows.count && !dl->full; r++) {
+        // A render row changed if its cell data or its selection bytes did.
+        if (!damage_rows_is_dirty(&s->damage_rows, r) && !damage_rows_is_dirty(&s->damage_sel_rows, r)) continue;
+        any_row = true;
+        if (padding_strips) break;
+        damage_add_clipped(dl, left, top + ((int)r - P) * ch + off, right - left, ch, left, top, right, bottom);
+    }
+    // The strips mirror the edge rows and columns; damage them all whenever
+    // anything in the window changes (non-default option, keep it simple).
+    if (padding_strips && (any_row || cursor_changed)) WHOLE_WINDOW;
+    if (cursor_changed) {
+        const int *a = cursor_rect;
+        damage_add_clipped(dl, a[0], a[1], a[2], a[3], left, top, right, bottom);
+        if (was_valid) {
+            // Stored as presented, so it already uses the presented pixel
+            // scroll offset. An offset change also changes the uniform sig.
+            const int *b = s->damage_cursor_rect_presented;
+            damage_add_clipped(dl, b[0], b[1], b[2], b[3], left, top, right, bottom);
+        }
+    }
+#undef WHOLE_WINDOW
+}
+
+static void
+damage_commit_screen(WindowRenderData *rd) {
+    // Called for every screen that was drawn into a presented frame, also when
+    // the frame was fully damaged, so the presented state is never stale.
+    Screen *s = rd->screen;
+    damage_rows_commit(&s->damage_rows);
+    damage_rows_commit(&s->damage_sel_rows);
+    s->damage_full = false;
+    s->damage_cursor_dirty = false;
+    s->damage_uniform_sig_presented = s->damage_uniform_sig;
+    s->damage_cursor_presented = s->cursor_render_info;
+    damage_cursor_rect(s, rd, s->damage_cursor_rect_presented);
+    s->damage_cursor_presented_valid = true;
+    s->damage_overlay_presented = s->damage_overlay_now;
+    s->damage_overlay_now = false;
+}
+
+static void
+trail_box_px(const CursorTrail *ct, const OSWindow *w, float out[4]) {
+    // corner_x/y are NDC (-1..1, y up); convert to framebuffer px, top-left origin
+    float l = 1e9f, t = 1e9f, r = -1e9f, b = -1e9f;
+    for (int i = 0; i < 4; i++) {
+        const float px = (ct->corner_x[i] + 1.f) * 0.5f * (float)w->viewport_width;
+        const float py = (1.f - ct->corner_y[i]) * 0.5f * (float)w->viewport_height;
+        if (px < l) l = px;
+        if (px > r) r = px;
+        if (py < t) t = py;
+        if (py > b) b = py;
+    }
+    out[0] = l - 2; out[1] = t - 2; out[2] = r + 2; out[3] = b + 2; // 2px for antialiasing
+}
+
+static uint64_t
+damage_border_sig(
+    OSWindow *os_window, color_type active_window_bg, unsigned int num_visible_windows, bool all_windows_have_same_bg) {
+    // Inputs of draw_borders()/draw_rounded_borders() that are uniforms rather
+    // than rect data (rect data changes set border_rects.is_dirty).
+    struct {
+        uint32_t active_window_bg, num_visible_windows, same_bg, edge_left, edge_right, has_bgimage;
+        float alpha;
+    } v = {
+        .active_window_bg = active_window_bg,
+        .num_visible_windows = num_visible_windows,
+        .same_bg = all_windows_have_same_bg,
+        .edge_left = os_window->tab_bar_edge_color.left,
+        .edge_right = os_window->tab_bar_edge_color.right,
+        .has_bgimage = background_image_for_os_window(os_window) != NULL,
+        .alpha = effective_os_window_alpha(os_window),
+    };
+    return damage_hash(&v, sizeof(v));
+}
+// }}}
+
 static void
 render_prepared_os_window(
     OSWindow *os_window,
@@ -1105,6 +1282,7 @@ render_prepared_os_window(
     bool all_windows_have_same_bg,
     monotonic_t now) {
     Tab *tab = os_window->tabs + os_window->active_tab;
+    const bool borders_were_dirty = tab->border_rects.is_dirty; // cleared during the draw
     setup_os_window_for_rendering(os_window, tab, NULL, true, now);
     BorderRects *br = &tab->border_rects;
     draw_borders(br->vao_idx, br->num_border_rects, br->rect_buf, br->is_dirty, active_window_bg, num_visible_windows, all_windows_have_same_bg, os_window);
@@ -1130,11 +1308,78 @@ render_prepared_os_window(
     }
     draw_rounded_borders(br, active_window_bg, num_visible_windows, all_windows_have_same_bg, os_window);
     setup_os_window_for_rendering(os_window, tab, active_window, false, now);
+    // Collect damage before the thumbnail block, which resets the thumbnail
+    // request that forces full damage below.
+    DamageList *dl = &os_window->damage.list;
+    damage_list_reset(dl, os_window->viewport_width, os_window->viewport_height);
+    const DamageMode dmode = damage_mode();
+    const uint64_t border_sig = damage_border_sig(os_window, active_window_bg, num_visible_windows, all_windows_have_same_bg);
+    bool full_overlay = false;
+    for (unsigned int i = 0; i < tab->num_windows; i++) {
+        Window *w = tab->windows + i;
+        if (!w->visible || !WD.screen) continue;
+        if (WD.screen->start_visual_bell_at || WD.screen->start_drag_overlay_at ||
+            (OPT(progress_bar) != PROGRESS_BAR_HIDDEN && WD.screen->progress_state != PROGRESS_STATE_UNSET))
+            full_overlay = true;
+    }
+    if (dmode == DAMAGE_MODE_NO) damage_list_full(dl, "disabled");
+    else if (os_window->redraw_count) damage_list_full(dl, "redraw after resize");
+    else if (os_window->live_resize.in_progress) damage_list_full(dl, "resize");
+    else if (os_window->damage.generation != damage_generation) damage_list_full(dl, "config or first frame");
+    else if (os_window->last_active_tab != os_window->active_tab || os_window->last_num_tabs != os_window->num_tabs) damage_list_full(dl, "tab change");
+    else if (os_window->last_active_window_id != active_window_id) damage_list_full(dl, "active window change");
+    else if (os_window->focused_at_last_render != os_window->is_focused) damage_list_full(dl, "focus change");
+    else if (borders_were_dirty) damage_list_full(dl, "borders or layout");
+    else if (os_window->damage.border_sig != border_sig) damage_list_full(dl, "border colors");
+    else if (os_window->damage.needs_layers != os_window->needs_layers) damage_list_full(dl, "layers toggled");
+    // Also the frame after they stop: it no longer shows their effect
+    else if (os_window->shader_anim.has_active_shaders || os_window->damage.custom_shaders) damage_list_full(dl, "custom shaders");
+    else if (global_state.thumbnail_callback.os_window == os_window->id) damage_list_full(dl, "thumbnail");
+    else if (full_overlay || os_window->damage.full_overlay) damage_list_full(dl, "bell, drag or progress overlay");
+    if (!dl->full) {
+        if (TD.screen && os_window->num_tabs && !os_window->has_too_few_tabs) damage_add_screen(dl, &TD, NULL, NULL);
+        for (unsigned int i = 0; i < tab->num_windows && !dl->full; i++) {
+            Window *w = tab->windows + i;
+            if (!w->visible || !WD.screen) continue;
+            damage_add_screen(dl, &WD, w, NULL);
+            WindowRenderData *trd = &w->window_title_render_data;
+            if (trd->screen && trd->geometry.right > trd->geometry.left && trd->geometry.bottom > trd->geometry.top) damage_add_screen(dl, trd, NULL, w);
+        }
+    }
+    float trail_box[4] = {0};
+    if (OPT(cursor_trail) && tab->cursor_trail.needs_render) trail_box_px(&tab->cursor_trail, os_window, trail_box);
+    if (!dl->full) {
+        const float *was = os_window->damage.trail_box;
+        if (trail_box[2] > trail_box[0])
+            damage_list_add(dl, (int)trail_box[0], (int)trail_box[1], (int)(trail_box[2] - trail_box[0]) + 1, (int)(trail_box[3] - trail_box[1]) + 1);
+        if (was[2] > was[0]) damage_list_add(dl, (int)was[0], (int)was[1], (int)(was[2] - was[0]) + 1, (int)(was[3] - was[1]) + 1);
+    }
+    if (!dl->full && !dl->count) damage_list_full(dl, "no change detected");
+    if (dmode == DAMAGE_MODE_LOG) damage_log_frame(dl, now);
     if (global_state.thumbnail_callback.os_window == os_window->id) {
         thumbnail_callback(os_window);
         global_state.thumbnail_callback.os_window = 0;
     }
-    swap_window_buffers(os_window);
+    if (swap_window_buffers(os_window, dl)) {
+        // Presented: advance the damage state of everything that was drawn.
+        os_window->damage.generation = damage_generation;
+        os_window->damage.border_sig = border_sig;
+        os_window->damage.needs_layers = os_window->needs_layers;
+        os_window->damage.full_overlay = full_overlay;
+        os_window->damage.custom_shaders = os_window->shader_anim.has_active_shaders;
+        memcpy(os_window->damage.trail_box, trail_box, sizeof(trail_box));
+        if (TD.screen && os_window->num_tabs && !os_window->has_too_few_tabs) damage_commit_screen(&TD);
+        for (unsigned int i = 0; i < tab->num_windows; i++) {
+            Window *w = tab->windows + i;
+            if (!w->visible || !WD.screen) continue;
+            damage_commit_screen(&WD);
+            WindowRenderData *trd = &w->window_title_render_data;
+            if (trd->screen && trd->geometry.right > trd->geometry.left && trd->geometry.bottom > trd->geometry.top) damage_commit_screen(trd);
+        }
+    } else {
+        // Not presented: what is on screen is unknown, the next frame reports full damage.
+        os_window->damage.generation = 0;
+    }
     os_window->last_active_tab = os_window->active_tab;
     os_window->last_num_tabs = os_window->num_tabs;
     os_window->last_active_window_id = active_window_id;
@@ -1162,6 +1407,7 @@ bool
 render_os_window(OSWindow *w, monotonic_t now, bool scan_for_animated_images) {
     if (!w->num_tabs) return false;
     if (!should_os_window_be_rendered(w) && global_state.thumbnail_callback.os_window != w->id) {
+        w->damage.generation = 0;
         update_os_window_title(w);
         if (w->is_focused) change_menubar_title(w->window_title);
         return false;

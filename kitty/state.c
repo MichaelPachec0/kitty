@@ -366,7 +366,11 @@ set_window_logo(Window *w, const char *path, const ImageAnchorPosition pos, floa
         ok = true;
     }
     w->window_logo.using_default = is_default;
-    if (ok && w->render_data.screen) w->render_data.screen->is_dirty = true;
+    if (ok && w->render_data.screen) {
+        w->render_data.screen->is_dirty = true;
+        // the logo is not part of the cell data, so row hashes do not see it
+        w->render_data.screen->damage_full = true;
+    }
     return ok;
 }
 
@@ -1157,6 +1161,7 @@ PYWRAP1(set_options) {
     push_modifier_remap_to_glfw();
     Py_XDECREF(global_state.options_object);
     global_state.options_object = Py_NewRef(opts);
+    damage_invalidate_all();
     Py_RETURN_NONE;
 }
 
@@ -1377,6 +1382,7 @@ PYWRAP1(change_background_opacity) {
     WITH_OS_WINDOW(os_window_id)
     os_window->background_opacity.alpha = opacity;
     if (!os_window->redraw_count) os_window->redraw_count++;
+    damage_invalidate_all();
     set_os_window_chrome(os_window); // on macOS titlebar opacity can depend on background_opacity
     Py_RETURN_TRUE;
     END_WITH_OS_WINDOW
@@ -1638,6 +1644,7 @@ PYWRAP0(get_boss) {
 }
 
 PYWRAP0(apply_options_update) {
+    damage_invalidate_all();
     for (size_t o = 0; o < global_state.num_os_windows; o++) {
         OSWindow *os_window = global_state.os_windows + o;
         get_platform_dependent_config_values(os_window->handle);
@@ -1705,6 +1712,7 @@ PYWRAP1(patch_global_colors) {
         if (OPT(url_color) != prev_url_color) mark_all_color_profiles_dirty();
     }
     if (PyErr_Occurred()) return NULL;
+    damage_invalidate_all();
     Py_RETURN_NONE;
 }
 
@@ -1842,6 +1850,7 @@ pyset_background_image(PyObject *self UNUSED, PyObject *args, PyObject *kw) {
         END_WITH_OS_WINDOW
     }
     if (bgimage) free_bgimage(&bgimage, true);
+    damage_invalidate_all();
     Py_RETURN_NONE;
 }
 
