@@ -163,6 +163,32 @@ swapBuffersEGL(_GLFWwindow *window) {
     eglSwapBuffers(_glfw.egl.display, window->context.egl.surface);
 }
 
+#define GLFW_MAX_DAMAGE_RECTS 64
+static void
+swapBuffersWithDamageEGL(_GLFWwindow *window, const int *rects, int count) {
+    if (window != _glfwPlatformGetTls(&_glfw.contextSlot)) {
+        _glfwInputError(GLFW_PLATFORM_ERROR, "EGL: The context must be current on the calling thread when swapping buffers");
+        return;
+    }
+    int fb_w = 0, fb_h = 0;
+    _glfwPlatformGetFramebufferSize(window, &fb_w, &fb_h);
+    if (count > GLFW_MAX_DAMAGE_RECTS || fb_h <= 0) {
+        eglSwapBuffers(_glfw.egl.display, window->context.egl.surface);
+        return;
+    }
+    EGLint egl_rects[4 * GLFW_MAX_DAMAGE_RECTS];
+    for (int i = 0; i < count; i++) {
+        const int x = rects[4 * i], y = rects[4 * i + 1], w = rects[4 * i + 2], h = rects[4 * i + 3];
+        egl_rects[4 * i] = x;
+        egl_rects[4 * i + 1] = fb_h - (y + h); // EGL damage origin is bottom-left
+        egl_rects[4 * i + 2] = w;
+        egl_rects[4 * i + 3] = h;
+    }
+    if (!_glfw.egl.SwapBuffersWithDamage(_glfw.egl.display, window->context.egl.surface, egl_rects, count))
+        eglSwapBuffers(_glfw.egl.display, window->context.egl.surface);
+}
+#undef GLFW_MAX_DAMAGE_RECTS
+
 static void
 swapIntervalEGL(int interval) {
     eglSwapInterval(_glfw.egl.display, interval);
@@ -340,6 +366,12 @@ _glfwInitEGL(void) {
     _glfw.egl.KHR_get_all_proc_addresses = extensionSupportedEGL("EGL_KHR_get_all_proc_addresses");
     _glfw.egl.KHR_context_flush_control = extensionSupportedEGL("EGL_KHR_context_flush_control");
     _glfw.egl.EXT_present_opaque = extensionSupportedEGL("EGL_EXT_present_opaque");
+    _glfw.egl.SwapBuffersWithDamage = NULL;
+    if (extensionSupportedEGL("EGL_KHR_swap_buffers_with_damage"))
+        _glfw.egl.SwapBuffersWithDamage = (PFNEGLSWAPBUFFERSWITHDAMAGEPROC)eglGetProcAddress("eglSwapBuffersWithDamageKHR");
+    if (!_glfw.egl.SwapBuffersWithDamage && extensionSupportedEGL("EGL_EXT_swap_buffers_with_damage"))
+        _glfw.egl.SwapBuffersWithDamage = (PFNEGLSWAPBUFFERSWITHDAMAGEPROC)eglGetProcAddress("eglSwapBuffersWithDamageEXT");
+    _glfw.egl.swap_with_damage = _glfw.egl.SwapBuffersWithDamage != NULL;
 
     return true;
 }
@@ -555,6 +587,7 @@ _glfwCreateContextEGL(_GLFWwindow *window, const _GLFWctxconfig *ctxconfig, cons
 
     window->context.makeCurrent = makeContextCurrentEGL;
     window->context.swapBuffers = swapBuffersEGL;
+    window->context.swapBuffersWithDamage = _glfw.egl.swap_with_damage ? swapBuffersWithDamageEGL : NULL;
     window->context.swapInterval = swapIntervalEGL;
     window->context.extensionSupported = extensionSupportedEGL;
     window->context.getProcAddress = getProcAddressEGL;

@@ -155,6 +155,7 @@ typedef GLFWglproc(EGLAPIENTRY *PFN_eglGetProcAddress)(const char *);
 
 typedef EGLDisplay(EGLAPIENTRY *PFNEGLGETPLATFORMDISPLAYEXTPROC)(EGLenum, void *, const EGLint *);
 typedef EGLSurface(EGLAPIENTRY *PFNEGLCREATEPLATFORMWINDOWSURFACEEXTPROC)(EGLDisplay, EGLConfig, void *, const EGLint *);
+typedef EGLBoolean(EGLAPIENTRY *PFNEGLSWAPBUFFERSWITHDAMAGEPROC)(EGLDisplay, EGLSurface, const EGLint *, EGLint);
 #define eglGetPlatformDisplayEXT _glfw.egl.GetPlatformDisplayEXT
 #define eglCreatePlatformWindowSurfaceEXT _glfw.egl.CreatePlatformWindowSurfaceEXT
 
@@ -187,6 +188,7 @@ typedef struct _GLFWlibraryEGL {
     bool EXT_platform_x11;
     bool EXT_platform_wayland;
     bool EXT_present_opaque;
+    bool swap_with_damage;
     bool ANGLE_platform_angle;
     bool ANGLE_platform_angle_opengl;
     bool ANGLE_platform_angle_d3d;
@@ -215,6 +217,7 @@ typedef struct _GLFWlibraryEGL {
     PFN_eglGetProcAddress GetProcAddress;
 
     PFNEGLGETPLATFORMDISPLAYEXTPROC GetPlatformDisplayEXT;
+    PFNEGLSWAPBUFFERSWITHDAMAGEPROC SwapBuffersWithDamage;
     PFNEGLCREATEPLATFORMWINDOWSURFACEEXTPROC CreatePlatformWindowSurfaceEXT;
 
 } _GLFWlibraryEGL;

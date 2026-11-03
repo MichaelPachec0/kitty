@@ -5574,6 +5574,18 @@ GLFWAPI GLFWwindow *glfwGetCurrentContext(void);
  */
 GLFWAPI void glfwSwapBuffers(GLFWwindow *window);
 
+/*! @brief Swaps the buffers and tells the compositor which regions changed.
+ *
+ *  @param[in] window The window whose buffers to swap.
+ *  @param[in] rects  `count` quadruples of x, y, width, height in framebuffer
+ *  pixels with a top-left origin, or NULL.
+ *  @param[in] count  Number of rects. Zero or less means the whole surface.
+ *
+ *  Falls back to @ref glfwSwapBuffers when the context has no
+ *  swap-with-damage support. kitty extension.
+ */
+GLFWAPI void glfwSwapBuffersWithDamage(GLFWwindow *window, const int *rects, int count);
+
 /*! @brief Sets the swap interval for the current context.
  *
  *  This function sets the swap interval for the current OpenGL or OpenGL ES
