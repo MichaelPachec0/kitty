@@ -9,8 +9,6 @@
 
 #define DAMAGE_MAX_RECTS 32
 
-typedef enum { DAMAGE_MODE_YES, DAMAGE_MODE_NO, DAMAGE_MODE_LOG } DamageMode;
-
 typedef struct {
     uint64_t *pending, *presented;
     unsigned count;
