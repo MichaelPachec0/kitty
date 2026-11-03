@@ -169,6 +169,8 @@ typedef struct {
         ImageRenderData *item;
     } render_data;
     bool layers_dirty;
+    // Set when the texture of an image changed without the layers changing; consumed by the damage tracker
+    bool damage_dirty;
     // The number of images below MIN_ZINDEX / 2, then the number of refs between MIN_ZINDEX / 2 and -1 inclusive, then the number of refs above 0 inclusive.
     size_t num_of_below_refs, num_of_negative_refs, num_of_positive_refs;
     // The number of visible refs to indexed color images
@@ -272,6 +274,7 @@ bool image_path_to_bitmap(const char *path, uint8_t **data, unsigned int *width,
 bool scan_active_animations(GraphicsManager *self, const monotonic_t now, monotonic_t *minimum_gap, bool os_window_context_set);
 void grman_pause_rendering(GraphicsManager *self, GraphicsManager *dest);
 void grman_mark_layers_dirty(GraphicsManager *self);
+bool grman_take_damage_dirty(GraphicsManager *self);
 void grman_set_window_id(GraphicsManager *self, id_type id);
 bool grman_has_images(GraphicsManager *self);
 GraphicsRenderData grman_render_data(GraphicsManager *self);

@@ -1962,6 +1962,7 @@ update_current_frame(GraphicsManager *self, Image *img, const CoalescedFrameData
     img->displayed_frame_id = current_frame(img)->id;
     if (needs_load) free(data->buf);
     img->current_frame_shown_at = monotonic();
+    self->damage_dirty = true;
 }
 
 static bool
@@ -3195,6 +3196,12 @@ init_graphics(PyObject *module) {
 void
 grman_mark_layers_dirty(GraphicsManager *self) {
     set_layers_dirty(self);
+}
+bool
+grman_take_damage_dirty(GraphicsManager *self) {
+    bool ans = self->damage_dirty;
+    self->damage_dirty = false;
+    return ans;
 }
 void
 grman_set_window_id(GraphicsManager *self, id_type id) {

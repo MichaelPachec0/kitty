@@ -897,6 +897,7 @@ extern int init_Line(PyObject *);
 extern int init_ColorProfile(PyObject *);
 extern int init_Screen(PyObject *);
 extern bool init_animations(PyObject *);
+extern bool init_damage(PyObject *);
 extern bool init_fontconfig_library(PyObject *);
 extern bool init_crypto_library(PyObject *);
 extern bool init_desktop(PyObject *);
@@ -983,6 +984,7 @@ PyInit_fast_data_types(void) {
     if (!init_systemd_module(m)) return NULL;
     if (!init_mime_cache(m)) return NULL;
     if (!init_animations(m)) return NULL;
+    if (!init_damage(m)) return NULL;
 
     CellAttrs a;
 #define s(name, attr)                                                 \
