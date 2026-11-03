@@ -811,6 +811,19 @@ convert_from_opts_sync_to_monitor(PyObject *py_opts, Options *opts) {
 }
 
 static void
+convert_from_python_damage_tracking(PyObject *val, Options *opts) {
+    opts->damage_tracking = damage_tracking(val);
+}
+
+static void
+convert_from_opts_damage_tracking(PyObject *py_opts, Options *opts) {
+    PyObject *ret = PyObject_GetAttrString(py_opts, "damage_tracking");
+    if (ret == NULL) return;
+    convert_from_python_damage_tracking(ret, opts);
+    Py_DECREF(ret);
+}
+
+static void
 convert_from_python_enable_audio_bell(PyObject *val, Options *opts) {
     opts->enable_audio_bell = PyObject_IsTrue(val);
 }
@@ -1702,6 +1715,8 @@ convert_opts_from_python_opts(PyObject *py_opts, Options *opts) {
     convert_from_opts_input_delay(py_opts, opts);
     if (PyErr_Occurred()) return false;
     convert_from_opts_sync_to_monitor(py_opts, opts);
+    if (PyErr_Occurred()) return false;
+    convert_from_opts_damage_tracking(py_opts, opts);
     if (PyErr_Occurred()) return false;
     convert_from_opts_enable_audio_bell(py_opts, opts);
     if (PyErr_Occurred()) return false;
