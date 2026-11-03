@@ -962,6 +962,14 @@ class Parser:
     def custom_shaders(self, val: str, ans: dict[str, typing.Any]) -> None:
         ans['custom_shaders'] = custom_shaders(val)
 
+    def damage_tracking(self, val: str, ans: dict[str, typing.Any]) -> None:
+        val = val.lower()
+        if val not in self.choices_for_damage_tracking:
+            raise ValueError(f"The value {val} is not a valid choice for damage_tracking")
+        ans["damage_tracking"] = val
+
+    choices_for_damage_tracking = frozenset(('yes', 'no', 'log'))
+
     def default_pointer_shape(self, val: str, ans: dict[str, typing.Any]) -> None:
         val = val.lower()
         if val not in self.choices_for_default_pointer_shape:

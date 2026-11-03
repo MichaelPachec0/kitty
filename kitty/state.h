@@ -125,6 +125,7 @@ typedef struct Options {
     bool force_ltr;
     bool resize_in_steps;
     bool sync_to_monitor;
+    DamageMode damage_tracking;
     bool close_on_child_death;
     // remap_modifier: modifier_remap[i] is the mask that the modifier at bit i
     // is presented as, or 0 to leave it alone. modifier_remap_mask is the OR of

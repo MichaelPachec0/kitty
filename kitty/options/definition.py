@@ -1501,6 +1501,29 @@ monitor. With a very high speed mouse/high keyboard repeat rate, you may notice
 some slight input latency. If so, set this to :code:`no`.
 """,
 )
+
+opt(
+    'damage_tracking',
+    'yes',
+    ctype='damage_tracking',
+    choices=('yes', 'no', 'log'),
+    long_text="""
+Tell the compositor which parts of the window changed in each frame, instead of
+the whole window. kitty still draws every frame in full; only the hint to the
+compositor changes, so the compositor can skip recompositing unchanged areas.
+This lowers compositor GPU load for windows that update often, for example
+progress output or animated TUIs. Only has an effect on Wayland with EGL
+contexts that support EGL_KHR_swap_buffers_with_damage or
+EGL_EXT_swap_buffers_with_damage. :code:`no` always reports the whole window
+(the old behaviour). :code:`log` is like :code:`yes` and also prints a
+once-per-second summary to stderr: frames, rects, frames with full damage and
+the last reason, and the damaged share of the window area. To verify, run with
+:code:`WAYLAND_DEBUG=client` and look at the :code:`damage_buffer` requests,
+or use your compositor's damage visualiser. The environment variable
+:code:`KITTY_DAMAGE` (:code:`yes`, :code:`no` or :code:`log`) overrides this
+option.
+""",
+)
 egr()  # }}}
 
 
