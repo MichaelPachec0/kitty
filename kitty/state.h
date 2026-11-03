@@ -8,6 +8,7 @@
 #include "data-types.h"
 #include "animation.h"
 #include "screen.h"
+#include "damage.h"
 #include "monotonic.h"
 #include "window_logo.h"
 #include "base64.h"
@@ -566,6 +567,14 @@ typedef struct OSWindow {
     LiveResizeInfo live_resize;
     bool has_pending_resizes, shown_once, ignore_resize_events;
     unsigned int redraw_count;
+    struct {
+        uint64_t generation;     // damage_generation at the last presented frame, 0 = unknown
+        uint64_t border_sig;     // border colour/alpha inputs of the last presented frame
+        float trail_box[4];      // left, top, right, bottom in px of the last presented trail; all 0 = none
+        bool needs_layers;       // needs_layers of the last presented frame
+        bool full_overlay;       // a bell, drag or progress overlay was presented
+        DamageList list;         // scratch for the frame being built
+    } damage;
     WindowChromeState last_window_chrome;
     struct {
         float alpha;
@@ -788,7 +797,7 @@ void setup_os_window_for_rendering(OSWindow *, Tab *, Window *, bool, monotonic_
 monotonic_t update_custom_shader_animations(unsigned event_mask, monotonic_t now, OSWindow *os_window);
 void init_shader_animation_state(OSWindow *os_window);
 bool custom_shader_needs_render(const ShaderAnimState *before, const ShaderAnimState *after, unsigned event_mask, monotonic_t now);
-void swap_window_buffers(OSWindow *w);
+bool swap_window_buffers(OSWindow *w, const DamageList *damage);
 void take_screenshot_of_rectangular_region(OSWindow *os_window, Region region, unsigned char *dst_buf, unsigned *thumb_w, unsigned *thumb_h, bool no_scaling);
 bool current_framebuffer_is_ok(void);
 void request_drop_status_update(OSWindow *osw);

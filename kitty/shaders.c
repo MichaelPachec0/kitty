@@ -18,6 +18,7 @@
 #include "window_logo.h"
 #include "srgb_gamma.h"
 #include "state.h"
+#include "damage.h"
 
 enum {
     CELL_PROGRAM,
@@ -1038,6 +1039,27 @@ cell_update_uniform_block(
     return default_bg;
 }
 
+static uint8_t*
+damage_selection_data(Screen *screen, unsigned render_lines, size_t sz) {
+    // Builds the selection buffer in a CPU scratch buffer (the mapped GL
+    // buffer is write-only) and hashes each row into damage_sel_rows, so a
+    // selection upload damages only the rows whose selection bytes changed,
+    // including rows that lost their selection. Row r of the selection buffer
+    // is render row r of the cell data: both are offset by
+    // pixel_scroll_enabled() leading rows.
+    if (screen->damage_sel_scratch_capacity < sz || !screen->damage_sel_scratch) {
+        uint8_t *p = realloc(screen->damage_sel_scratch, MAX(sz, (size_t)1));
+        if (!p) fatal("Out of memory allocating selection scratch buffer");
+        screen->damage_sel_scratch = p;
+        screen->damage_sel_scratch_capacity = MAX(sz, (size_t)1);
+    }
+    uint8_t *data = screen->damage_sel_scratch;
+    screen_apply_selection(screen, data, sz);
+    if (screen->damage_sel_rows.count != render_lines) damage_rows_resize(&screen->damage_sel_rows, render_lines);
+    for (unsigned r = 0; r < render_lines; r++) damage_rows_set(&screen->damage_sel_rows, r, data + (size_t)r * screen->columns, screen->columns);
+    return data;
+}
+
 static bool
 cell_prepare_to_render(ssize_t vao_idx, Screen *screen, FONTS_DATA_HANDLE fonts_data) {
     size_t sz;
@@ -1063,6 +1085,7 @@ cell_prepare_to_render(ssize_t vao_idx, Screen *screen, FONTS_DATA_HANDLE fonts_
         changed = true;                                                                                \
     }
 
+    if (screen->reload_all_gpu_data) screen->damage_full = true;
     if (screen->paused_rendering.expires_at) {
         if (!screen->paused_rendering.cell_data_updated) update_cell_data;
     } else if (screen->reload_all_gpu_data || screen->scroll_changed || screen->is_dirty || screen_resized || (disable_ligatures && cursor_pos_changed))
@@ -1072,8 +1095,9 @@ cell_prepare_to_render(ssize_t vao_idx, Screen *screen, FONTS_DATA_HANDLE fonts_
     {                                                                            \
         const unsigned int render_lines = render_lines_for_screen(screen);       \
         sz = (size_t)render_lines * screen->columns;                             \
+        uint8_t *sel_data = damage_selection_data(screen, render_lines, sz);     \
         address = alloc_and_map_vao_buffer(vao_idx, sz, selection_buffer, true); \
-        screen_apply_selection(screen, address, sz);                             \
+        memcpy(address, sel_data, sz);                                           \
         unmap_vao_buffer(vao_idx, selection_buffer);                             \
         address = NULL;                                                          \
         changed = true;                                                          \
@@ -1096,12 +1120,17 @@ cell_prepare_to_render(ssize_t vao_idx, Screen *screen, FONTS_DATA_HANDLE fonts_
         if (!screen->paused_rendering.cell_data_updated) {
             update_selection_data;
             update_graphics_data(screen->paused_rendering.grman);
+            screen->damage_full = true;
         }
+        // An image frame change uploads a texture without dirtying the layers
+        if (screen->grman && grman_take_damage_dirty(screen->grman)) screen->damage_full = true;
         screen->paused_rendering.cell_data_updated = true;
         screen->last_rendered.scrolled_by = screen->paused_rendering.scrolled_by;
     } else {
         if (screen->reload_all_gpu_data || screen_resized || screen_is_selection_dirty(screen)) update_selection_data;
-        if (update_graphics_data(screen->grman)) changed = true;
+        if (update_graphics_data(screen->grman)) { changed = true; screen->damage_full = true; }
+        // An image frame change uploads a texture without dirtying the layers
+        if (screen->grman && grman_take_damage_dirty(screen->grman)) screen->damage_full = true;
         screen->last_rendered.scrolled_by = screen->scrolled_by;
     }
 #undef update_selection_data
@@ -1406,6 +1435,7 @@ has_hyperlink_target(OSWindow *os_window, Window *w, Screen *screen) {
 static void
 draw_hyperlink_target(const UIRenderData *ui) {
     if (!has_hyperlink_target(ui->os_window, ui->window, ui->screen)) return;
+    ui->screen->damage_overlay_now = true;
     Screen *screen = ui->screen;
     Window *window = ui->window;
     const bool along_bottom = screen->current_hyperlink_under_mouse.y < 3;
@@ -1437,6 +1467,7 @@ has_window_number(Window *w, Screen *screen) {
 static void
 draw_window_number(const UIRenderData *ui) {
     if (!has_window_number(ui->window, ui->screen)) return;
+    ui->screen->damage_overlay_now = true;
     unsigned title_bar_height = 0, requested_height = ui->screen_height;
     if (ui->window->title && PyUnicode_Check(ui->window->title) && (requested_height > (ui->cell_height + 1) * 2)) {
         title_bar_height = render_a_bar(ui, &ui->window->title_bar_data, ui->window->title, false);
@@ -1502,6 +1533,7 @@ draw_scrollbar(const UIRenderData *ui) {
     Screen *screen = ui->screen;
     Window *window = ui->window;
     if (!window || !screen || !has_scrollbar(window, screen)) return;
+    screen->damage_overlay_now = true;
 
     color_type bar_color = scrollbar_color(screen, OPT(scrollbar_handle_color)), track_color = scrollbar_color(screen, OPT(scrollbar_track_color));
     double cell_frac = (double)screen->pixel_scroll_offset_y / screen->cell_size.height;
@@ -2147,6 +2179,35 @@ draw_cells(const WindowRenderData *srd, OSWindow *os_window, bool is_active_wind
                                                                                                                                     : inactive_text_alpha);
     float bg_alpha = effective_os_window_alpha(os_window);
 
+    {
+        // Everything the uniform block derives colours, alpha and row
+        // positions from, except the cursor (damaged as a cell rect in
+        // child-monitor.c). A change repaints the whole kitty window.
+        const ColorProfile *cp = screen->paused_rendering.expires_at ? &screen->paused_rendering.color_profile : screen->color_profile;
+        uint64_t sig = damage_hash(cp->color_table, sizeof(cp->color_table));
+        sig = sig * 31u ^ damage_hash(&cp->configured, sizeof(cp->configured));
+        sig = sig * 31u ^ damage_hash(&cp->overridden, sizeof(cp->overridden));
+        sig = sig * 31u ^ damage_hash(cp->mark_foregrounds, sizeof(cp->mark_foregrounds));
+        sig = sig * 31u ^ damage_hash(cp->mark_backgrounds, sizeof(cp->mark_backgrounds));
+        for (unsigned i = 0; i < arraysz(cp->configured_transparent_colors); i++) {
+            // field by field: the structs have padding bytes
+            const TransparentDynamicColor *t[2] = {&cp->configured_transparent_colors[i], &cp->overriden_transparent_colors[i]};
+            for (unsigned k = 0; k < 2; k++) {
+                uint32_t v[3] = {t[k]->color, 0, t[k]->is_set};
+                memcpy(&v[1], &t[k]->opacity, sizeof(float));
+                sig = sig * 31u ^ damage_hash(v, sizeof(v));
+            }
+        }
+        // alphas, DECSCNM inversion and the pixel scroll row offset (row r is
+        // drawn at a fixed position for a constant offset, so row hashes stay
+        // valid; an offset change moves every row)
+        float vals[3] = {current_inactive_text_alpha, bg_alpha, row_offset_for_screen(screen)};
+        uint32_t flags = screen_invert_colors(screen) ? 1u : 0u;
+        sig = sig * 31u ^ damage_hash(vals, sizeof(vals));
+        sig = sig * 31u ^ damage_hash(&flags, sizeof(flags));
+        sig ^= damage_hash(&screen->cursor_render_info.text_blink_opacity, sizeof(float)) * (screen->sgr_blink_was_used ? 131u : 0u);
+        screen->damage_uniform_sig = sig;
+    }
     color_type default_bg = cell_update_uniform_block(
         srd->vao_idx, screen, uniform_buffer, color_table_buffer, &screen->cursor_render_info, os_window, current_inactive_text_alpha, bg_alpha);
     set_cell_uniforms(screen->reload_all_gpu_data);

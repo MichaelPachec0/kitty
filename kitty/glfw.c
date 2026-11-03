@@ -378,7 +378,7 @@ cocoa_out_of_sequence_render(OSWindow *window) {
     if (!rendered) {
         debug_rendering("Cocoa out of sequence render did not happen\n");
         blank_os_window(window);
-        swap_window_buffers(window);
+        swap_window_buffers(window, NULL);
     }
     window->needs_render = true;
 }
@@ -2952,12 +2952,24 @@ is_mouse_hidden(OSWindow *w) {
 }
 
 
-void
-swap_window_buffers(OSWindow *os_window) {
-    if (glfwAreSwapsAllowed(os_window->handle)) {
-        glfwSwapBuffers(os_window->handle);
-        os_window->keep_rendering_till_swap = 0;
-    }
+bool
+swap_window_buffers(OSWindow *os_window, const DamageList *damage) {
+    // damage == NULL means the whole surface changed and the frame is not a
+    // normal render, so the next render must also report full damage.
+    if (!glfwAreSwapsAllowed(os_window->handle)) return false;
+    if (damage && !damage->full && damage->count) {
+        int rects[4 * DAMAGE_MAX_RECTS];
+        for (unsigned i = 0; i < damage->count; i++) {
+            rects[4 * i] = damage->rects[i].x;
+            rects[4 * i + 1] = damage->rects[i].y;
+            rects[4 * i + 2] = damage->rects[i].w;
+            rects[4 * i + 3] = damage->rects[i].h;
+        }
+        glfwSwapBuffersWithDamage(os_window->handle, rects, (int)damage->count);
+    } else glfwSwapBuffers(os_window->handle);
+    if (!damage) os_window->damage.generation = 0;
+    os_window->keep_rendering_till_swap = 0;
+    return true;
 }
 
 void
