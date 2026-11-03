@@ -2519,6 +2519,10 @@ typedef void (*glfwSwapBuffers_func)(GLFWwindow*);
 GFW_EXTERN glfwSwapBuffers_func glfwSwapBuffers_impl;
 #define glfwSwapBuffers glfwSwapBuffers_impl
 
+typedef void (*glfwSwapBuffersWithDamage_func)(GLFWwindow*, const int*, int);
+GFW_EXTERN glfwSwapBuffersWithDamage_func glfwSwapBuffersWithDamage_impl;
+#define glfwSwapBuffersWithDamage glfwSwapBuffersWithDamage_impl
+
 typedef void (*glfwSwapInterval_func)(int);
 GFW_EXTERN glfwSwapInterval_func glfwSwapInterval_impl;
 #define glfwSwapInterval glfwSwapInterval_impl
