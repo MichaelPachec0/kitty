@@ -87,6 +87,17 @@ scrollbar(PyObject *src) {
     return SCROLLBAR_ON_SCROLLED;
 }
 
+static inline DamageMode
+damage_tracking(PyObject *src) {
+    const char *q = PyUnicode_AsUTF8(src);
+    if (!q) return DAMAGE_MODE_YES;
+    switch (q[0]) {
+        case 'n': return DAMAGE_MODE_NO;
+        case 'l': return DAMAGE_MODE_LOG;
+    }
+    return DAMAGE_MODE_YES;
+}
+
 static inline ProgressBarPosition
 progress_bar(PyObject *src) {
     const char *q = PyUnicode_AsUTF8(src);
